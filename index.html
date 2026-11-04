@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Limpiador de metadatos</title>
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <main class="container">
+    <header class="hero">
+      <h1>Limpiador de metadatos</h1>
+      <p>
+        Quita la ubicación, la cámara y otros datos ocultos de tus fotos.
+        Todo ocurre en tu navegador: las imágenes no se suben a ningún sitio
+        y no se recomprimen, así que conservan su calidad original.
+      </p>
+    </header>
+
+    <section id="dropzone" class="dropzone" tabindex="0" role="button"
+             aria-label="Arrastra tus fotos o haz clic para elegirlas">
+      <svg class="dz-icon" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 16V4m0 0-4 4m4-4 4 4M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"
+              fill="none" stroke="currentColor" stroke-width="1.8"
+              stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <p class="dz-title">Arrastra tus fotos aquí</p>
+      <p class="dz-sub">o haz clic para elegirlas · JPEG, PNG y WebP</p>
+      <input type="file" id="file-input" multiple hidden
+             accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp">
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>¿Qué datos eliminar?</h2>
+          <p class="muted">Ya viene marcada nuestra recomendación. Cámbiala si lo necesitas.</p>
+        </div>
+        <div class="presets">
+          <button type="button" class="btn btn-ghost" data-preset="recommended">Recomendado</button>
+          <button type="button" class="btn btn-ghost" data-preset="all">Todo</button>
+          <button type="button" class="btn btn-ghost" data-preset="none">Nada</button>
+        </div>
+      </div>
+      <div id="options" class="options"></div>
+    </section>
+
+    <section id="files-section" class="panel" hidden>
+      <div class="panel-head">
+        <h2>Tus fotos</h2>
+        <button type="button" id="clear-btn" class="btn btn-ghost">Vaciar lista</button>
+      </div>
+      <div id="file-list" class="file-list"></div>
+      <div class="actions">
+        <p id="summary" class="muted"></p>
+        <div class="actions-btns">
+          <button type="button" id="zip-btn" class="btn btn-secondary" hidden>Descargar todo (.zip)</button>
+          <button type="button" id="clean-btn" class="btn btn-primary">Limpiar fotos</button>
+        </div>
+      </div>
+    </section>
+
+    <footer class="footer muted">
+      Funciona sin conexión. Los píxeles no se tocan: solo se quitan los bloques de metadatos del archivo.
+    </footer>
+  </main>
+
+  <script src="js/binary.js"></script>
+  <script src="js/exif.js"></script>
+  <script src="js/formats.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
