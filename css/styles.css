@@ -278,6 +278,14 @@ a { color: var(--accent); }
   background: var(--surface-2);
 }
 
+.thumb-empty {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
 .card-main { min-width: 0; display: grid; gap: 8px; align-content: start; }
 
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

@@ -142,7 +142,9 @@
          ${renderResult(f)}`;
     return `
       <article class="card ${f.error ? 'has-error' : ''}">
-        <img class="thumb" src="${f.preview}" alt="">
+        ${f.noPreview
+          ? `<div class="thumb thumb-empty">${f.format ? f.format.toUpperCase() : '—'}</div>`
+          : `<img class="thumb" src="${f.preview}" data-preview="${f.id}" alt="">`}
         <div class="card-main">
           <header class="card-head">
             <h3 title="${esc(f.name)}">${esc(f.name)}</h3>
@@ -305,6 +307,16 @@
     const btn = e.target.closest('[data-remove]');
     if (btn) removeFile(Number(btn.dataset.remove));
   });
+
+  // Muchos navegadores no saben mostrar HEIC: se limpia igual, pero sin vista previa.
+  // El evento "error" no burbujea, por eso se escucha en la fase de captura.
+  els.fileList.addEventListener('error', (e) => {
+    const f = state.files.find((x) => x.id === Number(e.target.dataset.preview));
+    if (!f) return;
+    f.noPreview = true;
+    const box = Object.assign(document.createElement('div'), { className: 'thumb thumb-empty', textContent: f.format ? f.format.toUpperCase() : '—' });
+    e.target.replaceWith(box);
+  }, true);
 
   els.clearBtn.addEventListener('click', () => {
     for (const f of [...state.files]) removeFile(f.id);

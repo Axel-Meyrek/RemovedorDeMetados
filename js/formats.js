@@ -1,6 +1,6 @@
 'use strict';
 
-/* Lectura y limpieza de metadatos por formato (JPEG, PNG y WebP).
+/* Lectura y limpieza de metadatos por formato (JPEG, PNG, WebP, HEIC y AVIF).
    Solo se quitan o editan los bloques de metadatos: los datos de la imagen se copian
    byte a byte, sin decodificar ni recomprimir, así que la calidad no cambia. */
 const Formats = (() => {
@@ -359,24 +359,201 @@ const Formats = (() => {
     },
   };
 
+  /* ---------- HEIC / AVIF ---------- */
+
+  const HEIF_UUID = {
+    C2PA: '\xD8\xFE\xC3\xD6\x1B\x0E\x48\x3C\x92\x97\x58\x28\x87\x7E\xC4\x81',
+    XMP: '\xBE\x7A\xCF\xCB\x97\xA9\x42\xE8\x9C\x71\x99\x94\x91\xE3\xAF\xAC',
+  };
+
+  // Imágenes auxiliares que cambian cómo se ve la foto: transparencia y mapa HDR.
+  const HEIF_KEEP_AUX = /:alpha$|auxid:1$|hdrgainmap/i;
+
+  const heif = {
+    auxType(bytes, h, id) {
+      const box = Heif.propsOf(h, id).find((p) => p.type === 'auxC');
+      return box ? utf8.decode(bytes.subarray(box.data + 4, box.end)).split('\0')[0] : '';
+    },
+
+    // Añade a `ids` todo lo que hace falta para decodificarlos (por ejemplo, los mosaicos).
+    addDependencies(h, ids) {
+      for (const id of ids) { // un Set también recorre lo que se añade durante el bucle
+        for (const r of h.refs) {
+          if (r.from === id && !['thmb', 'auxl', 'cdsc'].includes(r.type)) r.to.forEach((to) => ids.add(to));
+        }
+      }
+      return ids;
+    },
+
+    // Elementos que forman la foto visible.
+    visibleItems(bytes, h) {
+      const ids = new Set([h.primary]);
+      for (const g of h.groups) {
+        if (g.type === 'altr' && g.ids.includes(h.primary)) g.ids.forEach((id) => ids.add(id));
+      }
+      for (const r of h.refs) { // versión HDR derivada de la imagen principal
+        if (r.type === 'dimg' && r.to.includes(h.primary) && h.items.get(r.from)?.type === 'tmap') ids.add(r.from);
+      }
+      heif.addDependencies(h, ids);
+      for (const r of h.refs) {
+        if (r.type === 'auxl' && r.to.some((id) => ids.has(id)) && HEIF_KEEP_AUX.test(heif.auxType(bytes, h, r.from))) ids.add(r.from);
+      }
+      return heif.addDependencies(h, ids);
+    },
+
+    itemCategories(bytes, h) {
+      const visible = heif.visibleItems(bytes, h);
+      const thumbs = heif.addDependencies(h, new Set(h.refs.filter((r) => r.type === 'thmb').map((r) => r.from)));
+      const categories = new Map();
+      for (const item of h.items.values()) {
+        let category = 'other';
+        if (visible.has(item.id)) category = null;
+        else if (item.type === 'Exif') category = 'exif';
+        else if (item.type === 'mime' && item.contentType === 'application/rdf+xml') {
+          // El XMP que solo describe el mapa HDR es necesario para interpretarlo.
+          const targets = h.refs.filter((r) => r.type === 'cdsc' && r.from === item.id).flatMap((r) => r.to);
+          const forGainMap = targets.length > 0
+            && targets.every((id) => visible.has(id) && /hdrgainmap/i.test(heif.auxType(bytes, h, id)));
+          if (forGainMap) category = null;
+          else category = Exif.looksLikeAi(utf8.decode(Heif.readItem(bytes, item))) ? 'ai' : 'xmp';
+        } else if (thumbs.has(item.id)) category = 'thumbnail';
+        categories.set(item.id, category);
+      }
+      return categories;
+    },
+
+    propCategory(bytes, p) {
+      if (p.type === 'colr') return ['prof', 'rICC'].includes(Bin.ascii(bytes, p.data, 4)) ? 'icc' : null;
+      if (p.type === 'udes') return 'author';
+      if (p.type === 'crtt' || p.type === 'mdft') return 'dates';
+      return null;
+    },
+
+    boxCategory(bytes, b) {
+      if (['ftyp', 'meta', 'mdat'].includes(b.type)) return null;
+      if (['free', 'skip', 'wide'].includes(b.type)) return bytes.subarray(b.data, b.end).some((x) => x !== 0) ? 'other' : null;
+      if (b.type === 'uuid') {
+        if (Bin.startsWith(bytes, b.data, HEIF_UUID.C2PA)) return 'ai';
+        if (Bin.startsWith(bytes, b.data, HEIF_UUID.XMP)) {
+          return Exif.looksLikeAi(utf8.decode(bytes.subarray(b.data + 16, b.end))) ? 'ai' : 'xmp';
+        }
+      }
+      return 'other';
+    },
+
+    // El bloque EXIF empieza con 4 bytes que indican dónde está la cabecera TIFF.
+    tiffOffset(data) {
+      if (data.length < 4) return 0;
+      const offset = 4 + new DataView(data.buffer, data.byteOffset).getUint32(0);
+      const start = offset < data.length ? offset : 4;
+      return start + tiffStart(data.subarray(start));
+    },
+
+    xmpItem(category, data) {
+      return { category, label: category === 'ai' ? 'XMP con marcas de IA' : 'Paquete XMP', value: xmpSummary(utf8.decode(data), data.length) };
+    },
+
+    describeOther(bytes, h, item, bytesUsed) {
+      const size = Bin.formatSize(bytesUsed);
+      if (item.type === 'mime') return { category: 'other', label: `Datos ${item.contentType || 'sin tipo'}`, value: size };
+      const aux = heif.auxType(bytes, h, item.id);
+      if (/auxid:2$|depth|disparity/i.test(aux)) return { category: 'other', label: 'Mapa de profundidad', value: size };
+      if (aux) return { category: 'other', label: 'Imagen auxiliar', value: `${aux.split(':').pop()} · ${size}` };
+      return { category: 'other', label: `Imagen o elemento adicional (${item.type.trim()})`, value: size };
+    },
+
+    describe(bytes) {
+      const h = Heif.parse(bytes);
+      const items = [];
+      const categories = heif.itemCategories(bytes, h);
+      // Los mosaicos de una imagen dividida se cuentan junto a ella, no uno a uno.
+      const tiles = new Set(h.refs.filter((r) => r.type === 'dimg').flatMap((r) => r.to));
+      const tilesSize = (id) => [...heif.addDependencies(h, new Set([id]))]
+        .reduce((sum, x) => sum + (h.items.has(x) ? Heif.readItem(bytes, h.items.get(x)).length : 0), 0);
+
+      for (const [id, category] of categories) {
+        if (!category || tiles.has(id)) continue;
+        const item = h.items.get(id);
+        const data = Heif.readItem(bytes, item);
+        if (category === 'exif') items.push(...describeExif(data.subarray(heif.tiffOffset(data))));
+        else if (category === 'thumbnail') items.push({ category, label: 'Miniatura', value: `Imagen de ${Bin.formatSize(tilesSize(id))}` });
+        else if (category === 'other') items.push(heif.describeOther(bytes, h, item, tilesSize(id)));
+        else items.push(heif.xmpItem(category, data));
+      }
+      for (const p of h.props) {
+        const category = heif.propCategory(bytes, p);
+        const size = Bin.formatSize(p.end - p.data);
+        if (category === 'icc') items.push({ category, label: 'Perfil de color ICC', value: size });
+        else if (category === 'author') {
+          const text = utf8.decode(bytes.subarray(p.data + 4, p.end)).split('\0').filter(Boolean).join(' · ');
+          items.push({ category, label: 'Descripción de la imagen', value: Bin.truncate(text) || '(vacía)' });
+        } else if (category) items.push({ category, label: p.type === 'crtt' ? 'Fecha de creación' : 'Fecha de modificación', value: size });
+      }
+      for (const b of h.boxes) {
+        const category = heif.boxCategory(bytes, b);
+        const size = Bin.formatSize(b.end - b.data);
+        if (category === 'ai' && Bin.startsWith(bytes, b.data, HEIF_UUID.C2PA)) items.push({ category, label: 'Credenciales de contenido (C2PA)', value: size });
+        else if (category === 'ai' || category === 'xmp') items.push(heif.xmpItem(category, bytes.subarray(b.data + 16, b.end)));
+        else if (category) items.push({ category, label: b.type === 'mpvd' ? 'Vídeo de foto en movimiento' : `Bloque ${b.type.trim()}`, value: size });
+      }
+      if (h.end < bytes.length) items.push(trailingItem(bytes.subarray(h.end)));
+      return items;
+    },
+
+    clean(bytes, selected) {
+      const h = Heif.parse(bytes);
+      const out = bytes.slice();
+      const removed = new Set();
+      const edited = [];
+      for (const [id, category] of heif.itemCategories(bytes, h)) {
+        if (category === 'exif') {
+          const data = Heif.readItem(bytes, h.items.get(id));
+          const block = cleanExifBlock(data, heif.tiffOffset(data), selected);
+          if (block) edited.push([h.items.get(id), block]);
+          else removed.add(id);
+        } else if (category && selected.has(category)) removed.add(id);
+      }
+
+      for (const id of removed) {
+        for (const x of h.items.get(id).extents) out.fill(0, x.start, x.end);
+      }
+      let end = selected.has('other') ? h.end : bytes.length;
+      const blanked = h.boxes.filter((b) => selected.has(heif.boxCategory(bytes, b)));
+      for (const b of blanked) Heif.blankBox(out, b);
+      // Lo vaciado al final del archivo se puede recortar sin mover nada.
+      for (const b of blanked.reverse()) if (b.end === end) end = b.start;
+
+      // Dos elementos pueden compartir bytes: se restauran los de aquellos que se conservan.
+      for (const item of h.items.values()) {
+        if (removed.has(item.id)) continue;
+        for (const x of item.extents) {
+          out.set(bytes.subarray(x.start, x.end), x.start);
+          end = Math.max(end, x.end);
+        }
+      }
+      for (const [item, block] of edited) Heif.writeItem(out, item, block);
+
+      const removedProps = new Set(h.props.filter((p) => selected.has(heif.propCategory(bytes, p))));
+      if (removed.size || removedProps.size) Heif.rewriteMeta(out, h, removed, removedProps);
+      return out.slice(0, end);
+    },
+  };
+
   /* ---------- API ---------- */
 
-  const HANDLERS = { jpeg, png, webp };
-  const MIME = { jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
+  const HANDLERS = { jpeg, png, webp, heic: heif, avif: heif };
+  const MIME = { jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', heic: 'image/heic', avif: 'image/avif' };
 
   function detect(bytes) {
     if (bytes[0] === 0xFF && bytes[1] === 0xD8) return 'jpeg';
     if (Bin.startsWith(bytes, 0, PNG_SIGNATURE)) return 'png';
     if (Bin.startsWith(bytes, 0, 'RIFF') && Bin.startsWith(bytes, 8, 'WEBP')) return 'webp';
-    return null;
+    return Heif.detect(bytes);
   }
 
   function analyze(bytes) {
     const format = detect(bytes);
-    if (!format) {
-      if (Bin.startsWith(bytes, 4, 'ftyp')) throw new Error('Las fotos HEIC/AVIF aún no son compatibles. Expórtalas como JPEG.');
-      throw new Error('Formato no compatible. Usa JPEG, PNG o WebP.');
-    }
+    if (!format) throw new Error('Formato no compatible. Usa JPEG, PNG, WebP, HEIC o AVIF.');
     return { format, items: HANDLERS[format].describe(bytes) };
   }
 
